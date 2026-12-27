@@ -66,6 +66,29 @@ public final class Utf8Matcher {
   }
 
   /**
+   * Resets this matcher and finds the next match that starts at or after byte offset {@code start},
+   * like {@link Matcher#find(int)}: the whole input stays the context of anchors and word
+   * boundaries.
+   *
+   * @param start relative byte offset to search from; a UTF-8 code-point boundary
+   * @return whether a match was found
+   * @throws IndexOutOfBoundsException if {@code start} is outside the input or not a code-point
+   *     boundary
+   */
+  public boolean find(int start) {
+    if (start < 0 || start > input.length()) {
+      throw new IndexOutOfBoundsException("start=" + start + ", length=" + input.length());
+    }
+    if (!input.scanner().isCodePointBoundary(start)) {
+      throw new IndexOutOfBoundsException(
+          "start must be a UTF-8 code-point boundary: start=" + start);
+    }
+    beginMatchOperation();
+    resetReplacementState();
+    return delegate.find(start);
+  }
+
+  /**
    * Resets this matcher to search the whole retained input from its beginning.
    *
    * @return this matcher
@@ -73,6 +96,46 @@ public final class Utf8Matcher {
   public Utf8Matcher reset() {
     beginMatchOperation();
     delegate.reset();
+    resetReplacementState();
+    return this;
+  }
+
+  /**
+   * Re-targets this matcher at {@code bytes[offset, offset + length)}, validating them as UTF-8
+   * like {@link Utf8Input#validated(byte[], int, int)}. The result is the same as a new matcher of
+   * this pattern over that input: match state, region and append position are reset. The matcher
+   * borrows the array until the next re-target; it does not allocate.
+   *
+   * @param bytes the array holding the input
+   * @param offset the start of the input in {@code bytes}
+   * @param length the input length in bytes
+   * @return this matcher
+   * @throws IndexOutOfBoundsException if the range is outside {@code bytes}
+   * @throws IllegalArgumentException if the bytes are not well-formed UTF-8; the matcher then keeps
+   *     its previous input
+   */
+  public Utf8Matcher reset(byte[] bytes, int offset, int length) {
+    return retarget(bytes, offset, length, true);
+  }
+
+  /**
+   * Re-targets this matcher like {@link #reset(byte[], int, int)}, without validation, with the
+   * contract of {@link Utf8Input#trusted(byte[], int, int)}.
+   *
+   * @param bytes the array holding the input
+   * @param offset the start of the input in {@code bytes}
+   * @param length the input length in bytes
+   * @return this matcher
+   * @throws IndexOutOfBoundsException if the range is outside {@code bytes}
+   */
+  public Utf8Matcher resetTrusted(byte[] bytes, int offset, int length) {
+    return retarget(bytes, offset, length, false);
+  }
+
+  private Utf8Matcher retarget(byte[] bytes, int offset, int length, boolean validate) {
+    beginMatchOperation();
+    input.rebind(bytes, offset, length, validate);
+    delegate.retargetUtf8Input();
     resetReplacementState();
     return this;
   }

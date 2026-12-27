@@ -822,6 +822,21 @@ public final class Matcher implements MatchResult {
     graphemeContext = null;
   }
 
+  /**
+   * Resets this matcher after its UTF-8 scanner was re-bound to new bytes in place. Borrowed
+   * engines and result buffers depend on the pattern only, so they are kept; views over the old
+   * input are dropped.
+   */
+  void retargetUtf8Input() {
+    if (aux != null) {
+      aux.invalidateInputViews();
+    }
+    graphemeContextInput = null;
+    graphemeContext = null;
+    modCount++;
+    resetStateForCurrentInput();
+  }
+
   private void invalidateInputDependentCaches() {
     textScanner = null;
     if (aux != null) {

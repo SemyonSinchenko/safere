@@ -30,14 +30,18 @@ final class Utf8InputScanner extends ByteSwarScan implements InputScanner {
   }
 
   static void validate(byte[] bytes, int offset, int length) {
-    Utf8InputScanner scanner = new Utf8InputScanner(bytes, offset, length);
+    new Utf8InputScanner(bytes, offset, length).validateBound();
+  }
+
+  /** Validates the bound bytes as UTF-8 without allocating. */
+  void validateBound() {
     int position = 0;
     while (position < length) {
-      long decoded = scanner.decodeForward(position);
+      long decoded = decodeForward(position);
       int next = InputScanner.position(decoded);
       if (InputScanner.codePoint(decoded) == REPLACEMENT_CHARACTER
           && next == position + 1
-          && scanner.unsignedByteAt(position) >= 0x80) {
+          && unsignedByteAt(position) >= 0x80) {
         throw new IllegalArgumentException("Malformed UTF-8 at byte " + position);
       }
       position = next;

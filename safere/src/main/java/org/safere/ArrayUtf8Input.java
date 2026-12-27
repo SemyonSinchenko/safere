@@ -9,11 +9,33 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 
 final class ArrayUtf8Input implements Utf8Input {
   private final Utf8InputScanner scanner;
-  private final boolean validated;
+  private boolean validated;
 
   ArrayUtf8Input(byte[] bytes, int offset, int length, boolean validated) {
     scanner = new Utf8InputScanner(bytes, offset, length);
     this.validated = validated;
+  }
+
+  /**
+   * Points this input at {@code bytes[offset, offset + length)}; with {@code validate} the bytes
+   * are checked as UTF-8 first and the input is left unchanged when they are malformed.
+   */
+  void rebind(byte[] bytes, int offset, int length, boolean validate) {
+    if (validate) {
+      byte[] previousBytes = scanner.bytes;
+      int previousOffset = scanner.offset;
+      int previousLength = scanner.length;
+      scanner.rebind(bytes, offset, length);
+      try {
+        scanner.validateBound();
+      } catch (IllegalArgumentException e) {
+        scanner.rebind(previousBytes, previousOffset, previousLength);
+        throw e;
+      }
+    } else {
+      scanner.rebind(bytes, offset, length);
+    }
+    validated = validate;
   }
 
   @Override

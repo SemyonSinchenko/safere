@@ -36,16 +36,23 @@ abstract class ByteSwarScan {
 
   private static final boolean LITTLE_ENDIAN = nativeOrder() == ByteOrder.LITTLE_ENDIAN;
 
-  final byte[] bytes;
-  final int offset;
-  final int length;
+  // Not final: a Utf8Matcher re-targets its scanner in place (Utf8Matcher.reset(byte[], int, int)).
+  byte[] bytes;
+  int offset;
+  int length;
 
   ByteSwarScan(byte[] bytes, int offset, int length) {
-    this.bytes = requireNonNull(bytes, "bytes");
+    rebind(bytes, offset, length);
+  }
+
+  /** Points this scanner at {@code bytes[offset, offset + length)}. */
+  final void rebind(byte[] bytes, int offset, int length) {
+    requireNonNull(bytes, "bytes");
     if (offset < 0 || length < 0 || offset > bytes.length - length) {
       throw new IndexOutOfBoundsException(
           "offset=" + offset + ", length=" + length + ", arrayLength=" + bytes.length);
     }
+    this.bytes = bytes;
     this.offset = offset;
     this.length = length;
   }
