@@ -562,6 +562,49 @@ final class Utf8InputScanner extends ByteSwarScan implements InputScanner {
     return true;
   }
 
+  /**
+   * Returns the index of the first non-ASCII byte in {@code [start, limit)}, or {@code min(length,
+   * limit)} if every byte in the range is ASCII.
+   */
+  int firstNonAscii(int start, int limit) {
+    int position = Math.max(0, start);
+    int scanLen = Math.min(length, limit);
+    if (position >= scanLen) {
+      return scanLen;
+    }
+    return ByteSwarScan.firstNonAscii(bytes, offset, scanLen, position);
+  }
+
+  /**
+   * Returns the byte offset of the first code point matching {@code ranges} (which must contain no
+   * ASCII code points) in {@code [start, limit)}, or {@code -1}. Skips contiguous ASCII runs in
+   * 8-byte SWAR words in both production and work-counter builds so tests observe the same path.
+   */
+  int indexOfNonAsciiClass(int[] ranges, int start, int limit) {
+    int position = Math.max(0, start);
+    int scanLen = Math.min(length, limit);
+    while (position < scanLen) {
+      if (bytes[offset + position] >= 0) {
+        int next = ByteSwarScan.firstNonAscii(bytes, offset, scanLen, position);
+        if (WorkCounterConfig.ENABLED) {
+          WorkCounter.recordStartScan(next - position);
+        }
+        position = next;
+        if (position >= scanLen) {
+          return -1;
+        }
+      }
+      int codePointPosition = position;
+      long decoded = decodeForward(position);
+      int codePoint = InputScanner.codePoint(decoded);
+      position = InputScanner.position(decoded);
+      if (InputScanner.classContains(ranges, 0, 0, codePoint)) {
+        return codePointPosition < scanLen ? codePointPosition : -1;
+      }
+    }
+    return -1;
+  }
+
   private int indexOfNonAsciiCodePointClass(int[] ranges, int start, int scanLen) {
     int position = start;
     int wordEnd = scanLen - Long.BYTES;

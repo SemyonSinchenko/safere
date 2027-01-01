@@ -511,6 +511,8 @@ public final class Pattern implements Serializable {
         numGroups() == 0
             || (((enginePathOptions.literalFastPaths()
                         && (this.matchDescriptor.literalMatch() != null || literalAlternationShape))
+                    || (enginePathOptions.charClassMatchFastPaths()
+                        && this.matchDescriptor.charClassRepeat() != null)
                     || shiftDfaShape())
                 && fixedOffsetCaptures().derivableInBoth());
     // The literal-alternation runner skips canReject on its initial String find().
@@ -682,7 +684,8 @@ public final class Pattern implements Serializable {
       runner = lazyShiftDfa.fallback();
     }
     if (runner instanceof Matcher.LiteralPreparedRunner
-        || runner instanceof Matcher.LiteralAlternationPreparedRunner) {
+        || runner instanceof Matcher.LiteralAlternationPreparedRunner
+        || runner instanceof Matcher.CharClassRepeatPreparedRunner) {
       return false;
     }
     if (runner instanceof Matcher.SingleCharClassPreparedRunner) {
@@ -709,11 +712,12 @@ public final class Pattern implements Serializable {
    * anchorStart} is the compiled program's {@link Prog#anchorStart()}.
    */
   private static MatchDescriptor extractMatchDescriptor(
+      Regexp sourceAst,
       Regexp metadataAst,
+      Prog compiled,
       AstAnalysis astAnalysis,
-      CharClassScanInfo leadingClass,
-      boolean anchorStart) {
-    LiteralResult literalMatchResult = extractLiteralMatch(metadataAst, anchorStart);
+      CharClassScanInfo leadingClass) {
+    LiteralResult literalMatchResult = extractLiteralMatch(metadataAst, compiled.anchorStart());
     String literalMatch = literalMatchResult.literal();
     boolean literalFoldCase = literalMatchResult.foldCase();
     boolean literalUnicodeFold = literalMatchResult.unicodeFold();
@@ -721,8 +725,16 @@ public final class Pattern implements Serializable {
     CharClassScanInfo singleCharClass =
         extractSingleCharClass(metadataAst, hasUserCaptures, leadingClass);
     CharClassMatchInfo ccMatch = extractCharClassMatch(metadataAst, hasUserCaptures, leadingClass);
+    CharClassRepeat ccRepeat =
+        literalMatch == null && singleCharClass == null && ccMatch == null
+            ? CharClassRepeat.extract(sourceAst, compiled, leadingClass)
+            : null;
     int minMatchLength = astAnalysis.minMatchLength();
-    if (literalMatch == null && singleCharClass == null && ccMatch == null && minMatchLength <= 0) {
+    if (literalMatch == null
+        && singleCharClass == null
+        && ccMatch == null
+        && ccRepeat == null
+        && minMatchLength <= 0) {
       return MatchDescriptor.NONE;
     }
     return new MatchDescriptor(
@@ -731,6 +743,7 @@ public final class Pattern implements Serializable {
         literalUnicodeFold,
         singleCharClass,
         ccMatch,
+        ccRepeat,
         minMatchLength);
   }
 
@@ -874,10 +887,11 @@ public final class Pattern implements Serializable {
         MultiAnchorCompiler.compile(metadataAst, effectiveFlags, compiled.hasWordBoundary());
     MatchDescriptor matchDescriptor =
         extractMatchDescriptor(
+            re,
             metadataAst,
+            compiled,
             astAnalysis,
-            multiAnchor != null ? multiAnchor.charClassPrefix() : null,
-            compiled.anchorStart());
+            multiAnchor != null ? multiAnchor.charClassPrefix() : null);
     boolean startsWithGcb =
         compiled.hasGraphemeSemantics() && startsWithGraphemeClusterBoundary(metadataAst);
     if (compiled.hasGraphemeSemantics()) {
@@ -993,9 +1007,16 @@ public final class Pattern implements Serializable {
     if (SafeReMatchDiagnostics.isEnabled(listener)) {
       return findWithDiagnostics(scanner);
     }
-    return literalAlternation != null
-        ? findWithLiteralAlternation(scanner)
-        : findWithoutDiagnostics(scanner);
+    if (literalAlternation != null) {
+      return findWithLiteralAlternation(scanner);
+    }
+    CharClassRepeat charClassRepeat = matchDescriptor.charClassRepeat();
+    if (charClassRepeat != null
+        && enginePathOptions.charClassMatchFastPaths()
+        && capturesAdmitFastPaths) {
+      return charClassRepeat.find(scanner, 0) != CharClassRepeat.NO_MATCH;
+    }
+    return findWithoutDiagnostics(scanner);
   }
 
   long findLiteralAlternationAfterDfa(InputScanner scanner, int from) {
@@ -1272,6 +1293,16 @@ public final class Pattern implements Serializable {
         diagnostics.boundary(MatchStrategy.LITERAL_ALTERNATION);
         return match != LiteralAlternation.NO_MATCH;
       }
+    }
+    CharClassRepeat charClassRepeat = matchDescriptor.charClassRepeat();
+    if (charClassRepeat != null
+        && enginePathOptions.charClassMatchFastPaths()
+        && capturesAdmitFastPaths) {
+      if (WorkCounterConfig.ENABLED) {
+        RouteTrace.enter(RouteStage.CLASS_RUN);
+      }
+      diagnostics.boundary(MatchStrategy.CHARACTER_CLASS);
+      return charClassRepeat.find(scanner, 0) != CharClassRepeat.NO_MATCH;
     }
     if (prog.anchorStart()) {
       if (anchoredPrefixUtf8 != null) {
@@ -2207,6 +2238,12 @@ public final class Pattern implements Serializable {
       return new Matcher.SingleCharClassPreparedRunner(
           singleCharClass, charClassMatch, prog.anchorStart(), !astAnalysis.hasLazy());
     }
+    CharClassRepeat charClassRepeat = matchDescriptor.charClassRepeat();
+    if (enginePathOptions.charClassMatchFastPaths()
+        && charClassRepeat != null
+        && capturesAdmitFastPaths) {
+      return new Matcher.CharClassRepeatPreparedRunner(charClassRepeat);
+    }
 
     if (regionActive) {
       return Matcher.FallbackPreparedRunner.INSTANCE;
@@ -2715,6 +2752,10 @@ public final class Pattern implements Serializable {
   /** Returns whether the ShiftDfa analysis has been computed. For tests. */
   boolean shiftDfaAnalyzed() {
     return shiftDfaAnalysis != null;
+  }
+
+  boolean capturesAdmitFastPaths() {
+    return capturesAdmitFastPaths;
   }
 
   /**
@@ -3553,7 +3594,9 @@ public final class Pattern implements Serializable {
     }
     astAnalysis.addFeaturesTo(features);
 
-    if (matchDescriptor.charClassMatch() != null || matchDescriptor.singleCharClass() != null) {
+    if (matchDescriptor.charClassMatch() != null
+        || matchDescriptor.singleCharClass() != null
+        || matchDescriptor.charClassRepeat() != null) {
       capabilities.add(PatternCapability.CHARACTER_CLASS_MATCH);
     }
     if (canOnePassPrimary()) {
@@ -3913,7 +3956,7 @@ public final class Pattern implements Serializable {
     }
   }
 
-  private static CharClass literalCharClass(int cp, int flags) {
+  static CharClass literalCharClass(int cp, int flags) {
     CharClassBuilder ccb = new CharClassBuilder();
     if ((flags & ParseFlags.FOLD_CASE) == 0) {
       ccb.addRange(cp, cp);
